@@ -183,7 +183,7 @@ fun AppLimitEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(5, 15, 30, 45, 60, 120).forEach { preset ->
+                    listOf(1, 5, 15, 30, 45, 60, 120).forEach { preset ->
                         FilterChip(
                             selected = timeMinutes == preset,
                             onClick = { timeMinutes = preset },

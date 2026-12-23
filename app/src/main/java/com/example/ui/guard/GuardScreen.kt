@@ -50,6 +50,7 @@ fun GuardScreen(
     uiState: WellbeingUiState,
     onOpenUsageAccess: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenOverlayPermission: () -> Unit,
     onEnrollDeviceAdmin: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
@@ -101,9 +102,9 @@ fun GuardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (perms.coreProtectionReady) {
-                                    "Strict Enforcement Ready (${perms.grantedCount}/5)"
+                                    "Strict Enforcement Ready (${perms.grantedCount}/${perms.totalCount})"
                                 } else {
-                                    "Setup Required (${perms.grantedCount}/5)"
+                                    "Setup Required (${perms.grantedCount}/${perms.totalCount})"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = if (perms.coreProtectionReady) {
@@ -184,11 +185,23 @@ fun GuardScreen(
                 PermissionRowCard(
                     icon = Icons.Filled.Security,
                     title = "Accessibility Blocker Service",
-                    description = "Instant app blocking, 1s passive video cutoff, split-screen detection, and Settings Shield.",
+                    description = "0ms opaque app masking, Force-Stop process killing, split-screen guard, and Settings Shield.",
                     isGranted = perms.accessibilityEnabled,
                     actionLabel = "Enable",
                     testTag = "guard_accessibility_btn",
                     onAction = onOpenAccessibilitySettings
+                )
+            }
+
+            item(key = "perm_overlay") {
+                PermissionRowCard(
+                    icon = Icons.Filled.Lock,
+                    title = "Display Over Other Apps (App Killer)",
+                    description = "Required on Android 14–16 so Wellbeing Lock can launch Force Stop invisibly behind the lock mask to kill blocked apps.",
+                    isGranted = perms.overlayPermissionGranted,
+                    actionLabel = "Allow",
+                    testTag = "guard_overlay_btn",
+                    onAction = onOpenOverlayPermission
                 )
             }
 

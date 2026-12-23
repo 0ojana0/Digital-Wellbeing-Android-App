@@ -22,6 +22,7 @@ object GuardPermissionsHelper {
         return GuardPermissionsState(
             usageAccessGranted = isUsageAccessGranted(context),
             accessibilityEnabled = isAccessibilityServiceEnabled(context),
+            overlayPermissionGranted = canDrawOverlays(context),
             deviceAdminActive = isDeviceAdminActive(context),
             notificationsGranted = isNotificationPermissionGranted(context),
             ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
@@ -82,6 +83,10 @@ object GuardPermissionsHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun canDrawOverlays(context: Context): Boolean {
+        return Settings.canDrawOverlays(context)
+    }
+
     fun usageAccessIntent(context: Context): Intent {
         return Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
@@ -109,6 +114,15 @@ object GuardPermissionsHelper {
                 DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                 context.getString(R.string.device_admin_description)
             )
+        }
+    }
+
+    fun overlaySettingsIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 

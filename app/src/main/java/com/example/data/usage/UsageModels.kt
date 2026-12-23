@@ -33,6 +33,7 @@ data class DailyUsageSummary(
 data class GuardPermissionsState(
     val usageAccessGranted: Boolean,
     val accessibilityEnabled: Boolean,
+    val overlayPermissionGranted: Boolean = false,
     val deviceAdminActive: Boolean,
     val notificationsGranted: Boolean,
     val ignoringBatteryOptimizations: Boolean
@@ -44,10 +45,14 @@ data class GuardPermissionsState(
         get() = listOf(
             usageAccessGranted,
             accessibilityEnabled,
+            overlayPermissionGranted,
             deviceAdminActive,
             notificationsGranted,
             ignoringBatteryOptimizations
         ).count { it }
+
+    val totalCount: Int
+        get() = 6
 }
 
 enum class BlockReasonType {

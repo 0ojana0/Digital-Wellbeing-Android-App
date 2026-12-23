@@ -405,7 +405,8 @@ class StrictEnforcementEngine(
     suspend fun evaluatePackageAccess(
         packageName: String,
         isNewLaunch: Boolean,
-        addActiveSeconds: Long
+        addActiveSeconds: Long,
+        querySystemUsageStats: Boolean = true
     ): BlockDecision {
         val state = ensureStateAndCheckMidnight()
         val eval = clockTamperGuard.evaluate(state)
@@ -455,16 +456,20 @@ class StrictEnforcementEngine(
             )
         }
 
-        // Reconcile real-time local counter with UsageStatsManager
+        // Reconcile real-time local counter with UsageStatsManager (throttled on fast ticks)
         val existingStat = dailyLaunchStatDao.getStat(packageName, todayKey)
             ?: DailyLaunchStatEntity(packageName = packageName, dayKey = todayKey)
 
-        val dayStartMs = clockTamperGuard.computeDayStartMs(trustedNow)
-        val (usageStatsMs, usageStatsLaunches) = usageStatsRepository.getTodayPackageUsageSync(
-            packageName = packageName,
-            dayStartMs = dayStartMs,
-            nowMs = trustedNow
-        )
+        val (usageStatsMs, usageStatsLaunches) = if (querySystemUsageStats) {
+            val dayStartMs = clockTamperGuard.computeDayStartMs(trustedNow)
+            usageStatsRepository.getTodayPackageUsageSync(
+                packageName = packageName,
+                dayStartMs = dayStartMs,
+                nowMs = trustedNow
+            )
+        } else {
+            0L to 0
+        }
 
         val mergedLaunchesBase = maxOf(existingStat.launchCount, usageStatsLaunches)
         val newLaunchCount = if (isNewLaunch) mergedLaunchesBase + 1 else mergedLaunchesBase

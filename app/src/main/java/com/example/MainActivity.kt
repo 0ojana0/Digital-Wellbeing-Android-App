@@ -351,6 +351,12 @@ private fun WellbeingLockAppRoot(
                                         GuardPermissionsHelper.accessibilitySettingsIntent()
                                     )
                                 },
+                                onOpenOverlayPermission = {
+                                    GuardPermissionsHelper.launchSafely(
+                                        context,
+                                        GuardPermissionsHelper.overlaySettingsIntent(context)
+                                    )
+                                },
                                 onEnrollDeviceAdmin = {
                                     deviceAdminLauncher.launch(
                                         GuardPermissionsHelper.deviceAdminEnrollmentIntent(context)
