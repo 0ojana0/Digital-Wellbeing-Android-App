@@ -27,7 +27,10 @@ class ClockTamperGuard(
 
     fun currentElapsedRealtime(): Long = elapsedRealtimeProvider()
 
-    fun createInitialState(settingsShieldEnabled: Boolean = true): EnforcementStateEntity {
+    fun createInitialState(
+        settingsShieldEnabled: Boolean = true,
+        holidayUnrestrictedEnabled: Boolean = false
+    ): EnforcementStateEntity {
         val nowWall = wallClockProvider()
         val nowElapsed = elapsedRealtimeProvider()
         return EnforcementStateEntity(
@@ -40,7 +43,8 @@ class ClockTamperGuard(
             selfLockReasonSummary = null,
             tamperDetected = false,
             tamperNote = null,
-            settingsShieldEnabled = settingsShieldEnabled
+            settingsShieldEnabled = settingsShieldEnabled,
+            holidayUnrestrictedEnabled = holidayUnrestrictedEnabled
         )
     }
 

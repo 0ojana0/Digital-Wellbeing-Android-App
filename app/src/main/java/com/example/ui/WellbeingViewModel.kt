@@ -11,7 +11,9 @@ import com.example.data.local.FocusModeEntity
 import com.example.data.usage.DailyUsageSummary
 import com.example.data.usage.GuardPermissionsState
 import com.example.data.usage.InstalledAppInfo
+import com.example.domain.HolidayStatus
 import com.example.domain.PolicyMutationResult
+import com.example.domain.UpcomingHoliday
 import com.example.guard.GuardPermissionsHelper
 import com.example.guard.StrictGuardForegroundService
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +66,8 @@ data class WellbeingUiState(
     val tamperDetected: Boolean = false,
     val tamperNote: String? = null,
     val hasAnyActiveFocusMode: Boolean = false,
+    val activeHolidayStatus: HolidayStatus = HolidayStatus(isHolidayNow = false),
+    val upcomingHolidays: List<UpcomingHoliday> = emptyList(),
     val searchQuery: String = "",
     val showOnlyLimitedApps: Boolean = false
 ) {
@@ -83,6 +87,7 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
     private val engine = app.container.enforcementEngine
     private val usageRepo = app.container.usageStatsRepository
     private val clockGuard = app.container.clockTamperGuard
+    private val focusDndController = app.container.focusDndController
 
     private val _uiState = MutableStateFlow(WellbeingUiState())
     val uiState: StateFlow<WellbeingUiState> = _uiState.asStateFlow()
@@ -115,7 +120,7 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
                 val selfLocked = engine.isSelfLocked(state)
 
                 val focusItems = focusModes.map { mode ->
-                    val active = engine.isFocusModeActive(mode, trustedNow)
+                    val active = engine.isFocusModeActive(mode, trustedNow, state)
                     val remaining = if (active) {
                         (engine.getFocusModeEndEpochMs(mode, trustedNow) - trustedNow).coerceAtLeast(0L)
                     } else {
@@ -131,13 +136,17 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 val remainingMidnight = eval?.remainingUntilMidnightMs ?: 0L
+                val activeHoliday = engine.getActiveHolidayStatus(state, trustedNow)
                 Triple(
                     Quadruple(state, limitsMap, focusItems, selfLocked),
-                    remainingMidnight,
+                    remainingMidnight to activeHoliday,
                     eval
                 )
-            }.collect { (quad, remainingMidnight, eval) ->
+            }.collect { (quad, midnightAndHoliday, eval) ->
                 val (state, limitsMap, focusItems, selfLocked) = quad
+                val (remainingMidnight, activeHoliday) = midnightAndHoliday
+                val anyFocusActive = focusItems.any { it.isActiveNow }
+                focusDndController.syncWithFocusState(anyFocusActive)
                 _uiState.update { current ->
                     current.copy(
                         enforcementState = state,
@@ -148,7 +157,8 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
                         formattedMidnightCountdown = clockGuard.formatCountdown(remainingMidnight),
                         tamperDetected = eval?.tamperDetected ?: false,
                         tamperNote = eval?.tamperNote,
-                        hasAnyActiveFocusMode = focusItems.any { it.isActiveNow }
+                        hasAnyActiveFocusMode = anyFocusActive,
+                        activeHolidayStatus = activeHoliday
                     )
                 }
             }
@@ -176,8 +186,10 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshAllData() {
         viewModelScope.launch(Dispatchers.IO) {
+            app.container.holidayResolver.invalidateCache()
             val permissions = GuardPermissionsHelper.inspectPermissions(app)
             val state = engine.ensureStateAndCheckMidnight()
+            val trustedNow = clockGuard.evaluate(state).trustedNowMs
             WellbeingLockApplication.scheduleNextMidnightAlarm(app, state.midnightDeadlineEpochMs)
 
             if (permissions.usageAccessGranted) {
@@ -186,11 +198,14 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
 
             engine.sweepAllLimitedAppsForBreaches()
             val installed = usageRepo.getInstalledLaunchableApps()
+            val upcoming = app.container.holidayResolver.getUpcomingHolidays(trustedNow, limit = 4)
 
             _uiState.update {
                 it.copy(
                     permissionsState = permissions,
-                    installedApps = installed
+                    installedApps = installed,
+                    upcomingHolidays = upcoming,
+                    activeHolidayStatus = engine.getActiveHolidayStatus(state, trustedNow)
                 )
             }
 
@@ -285,6 +300,26 @@ class WellbeingViewModel(application: Application) : AndroidViewModel(applicatio
             val result = engine.setSettingsShieldEnabled(enabled)
             emitResultMessage(result)
         }
+    }
+
+    fun setHolidayUnrestrictedEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = engine.setHolidayUnrestrictedEnabled(enabled)
+            emitResultMessage(result)
+            val state = engine.ensureStateAndCheckMidnight()
+            val trustedNow = clockGuard.evaluate(state).trustedNowMs
+            val upcoming = app.container.holidayResolver.getUpcomingHolidays(trustedNow, limit = 4)
+            _uiState.update {
+                it.copy(
+                    upcomingHolidays = upcoming,
+                    activeHolidayStatus = engine.getActiveHolidayStatus(state, trustedNow)
+                )
+            }
+        }
+    }
+
+    fun postSnackbarMessage(message: String) {
+        _snackbarMessages.tryEmit(message)
     }
 
     private fun emitResultMessage(result: PolicyMutationResult) {

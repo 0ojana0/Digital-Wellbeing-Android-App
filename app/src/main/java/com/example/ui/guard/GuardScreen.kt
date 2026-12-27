@@ -16,8 +16,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -29,8 +33,10 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,8 +48,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.WellbeingUiState
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.common.StatusPill
 import com.example.ui.theme.LocalWellbeingColors
+import com.example.ui.theme.MonoBadgeStyle
 
 @Composable
 fun GuardScreen(
@@ -52,14 +60,19 @@ fun GuardScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
     onEnrollDeviceAdmin: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
+    onOpenDndAccessSettings: () -> Unit,
+    onRequestCalendarPermission: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
     onToggleSettingsShield: (Boolean) -> Unit,
+    onToggleHolidayUnrestricted: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val perms = uiState.permissionsState
     val extendedColors = LocalWellbeingColors.current
     val settingsShieldEnabled = uiState.enforcementState?.settingsShieldEnabled ?: true
+    val holidayUnrestrictedEnabled = uiState.enforcementState?.holidayUnrestrictedEnabled ?: false
     val shieldLocked = uiState.isSelfLocked || uiState.hasAnyActiveFocusMode
 
     Box(
@@ -241,6 +254,63 @@ fun GuardScreen(
                 )
             }
 
+            item(key = "perm_exact_alarm") {
+                PermissionRowCard(
+                    icon = Icons.Filled.Alarm,
+                    title = "Exact Alarms & Midnight Reset",
+                    description = "Ensures 00:00 daily resets and Focus Mode start/end times fire on the exact second even in Doze mode.",
+                    isGranted = perms.exactAlarmGranted,
+                    actionLabel = "Allow",
+                    testTag = "guard_exact_alarm_btn",
+                    onAction = onOpenExactAlarmSettings
+                )
+            }
+
+            item(key = "perm_dnd_access") {
+                PermissionRowCard(
+                    icon = Icons.Filled.DoNotDisturbOn,
+                    title = "Do Not Disturb Focus Shield",
+                    description = "Automatically enables Do Not Disturb during Focus Mode to block distracting notification peeks and replies.",
+                    isGranted = perms.dndAccessGranted,
+                    actionLabel = "Allow",
+                    testTag = "guard_dnd_access_btn",
+                    onAction = onOpenDndAccessSettings
+                )
+            }
+
+            item(key = "perm_calendar") {
+                PermissionRowCard(
+                    icon = Icons.Filled.CalendarMonth,
+                    title = "Calendar Access (BD Holidays)",
+                    description = "Reads Bangladeshi public holidays (Eid, Durga Puja, Shab-e-Barat, government holidays) from your Android Calendar for Holiday Mode.",
+                    isGranted = perms.calendarReadGranted,
+                    actionLabel = "Allow",
+                    testTag = "guard_calendar_btn",
+                    onAction = onRequestCalendarPermission
+                )
+            }
+
+            item(key = "holiday_section_title") {
+                Text(
+                    text = "Holiday Schedule",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
+            item(key = "holiday_unrestricted_card") {
+                HolidayUnrestrictedCard(
+                    enabled = holidayUnrestrictedEnabled,
+                    canEnableNow = !shieldLocked || holidayUnrestrictedEnabled,
+                    activeHolidayName = uiState.activeHolidayStatus.holidayName,
+                    isHolidayNow = uiState.activeHolidayStatus.isHolidayNow,
+                    calendarGranted = perms.calendarReadGranted,
+                    upcomingHolidays = uiState.upcomingHolidays,
+                    onToggle = onToggleHolidayUnrestricted,
+                    onRequestCalendarPermission = onRequestCalendarPermission
+                )
+            }
+
             item(key = "defenses_section_title") {
                 Text(
                     text = "Active Anti-Bypass Defenses",
@@ -338,7 +408,178 @@ fun GuardScreen(
                 )
             }
 
-            item { Spacer(modifier = Modifier.height(12.dp)) }
+            item(key = "author_footer") {
+                AuthorAttributionFooter()
+            }
+        }
+    }
+}
+
+@Composable
+private fun HolidayUnrestrictedCard(
+    enabled: Boolean,
+    canEnableNow: Boolean,
+    activeHolidayName: String?,
+    isHolidayNow: Boolean,
+    calendarGranted: Boolean,
+    upcomingHolidays: List<com.example.domain.UpcomingHoliday>,
+    onToggle: (Boolean) -> Unit,
+    onRequestCalendarPermission: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isHolidayNow && enabled) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.EventAvailable,
+                    contentDescription = null,
+                    tint = if (isHolidayNow && enabled) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Unrestricted Holiday Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isHolidayNow && enabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Pauses all app timers, launch caps, and Focus Modes during Thu 6:00 PM – Fri 6:00 PM and Bangladeshi public holidays from Calendar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isHolidayNow && enabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = enabled,
+                    enabled = canEnableNow,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("holiday_unrestricted_switch")
+                )
+            }
+
+            if (enabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill(
+                        text = if (isHolidayNow && !activeHolidayName.isNullOrBlank()) {
+                            "Active: $activeHolidayName"
+                        } else {
+                            "Armed • Thu 6 PM – Fri 6 PM + BD Holidays"
+                        },
+                        containerColor = if (isHolidayNow) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        contentColor = if (isHolidayNow) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                    )
+                }
+
+                if (!calendarGranted) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onRequestCalendarPermission,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("holiday_sync_calendar_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CalendarMonth,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Allow Calendar Access for Lunar BD Holidays")
+                    }
+                }
+
+                if (upcomingHolidays.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (calendarGranted) {
+                            "Upcoming Bangladeshi Holidays (Calendar + National)"
+                        } else {
+                            "Upcoming Fixed Bangladeshi Holidays"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isHolidayNow) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    upcomingHolidays.take(3).forEach { holiday ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = holiday.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isHolidayNow) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = holiday.displayDate,
+                                style = MonoBadgeStyle,
+                                color = if (isHolidayNow) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

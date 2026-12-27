@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.WellbeingLockApplication
 import com.example.data.usage.BlockReasonType
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.theme.LocalWellbeingColors
 import com.example.ui.theme.MonoDisplayTimerStyle
 import com.example.ui.theme.WellbeingLockTheme
@@ -285,6 +286,9 @@ private fun BlockedScreenContent(
                 ) {
                     Text(text = stringResource(R.string.blocked_return_home))
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                AuthorAttributionFooter()
             }
         }
     }

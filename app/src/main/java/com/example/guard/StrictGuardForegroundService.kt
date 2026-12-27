@@ -52,8 +52,8 @@ class StrictGuardForegroundService : Service() {
 
         if (monitorJob?.isActive != true) {
             monitorJob = serviceScope.launch {
-                val engine = WellbeingLockApplication.from(this@StrictGuardForegroundService)
-                    .container.enforcementEngine
+                val container = WellbeingLockApplication.from(this@StrictGuardForegroundService).container
+                val engine = container.enforcementEngine
                 while (isActive) {
                     val state = engine.ensureStateAndCheckMidnight()
                     WellbeingLockApplication.scheduleNextMidnightAlarm(
@@ -61,6 +61,10 @@ class StrictGuardForegroundService : Service() {
                         state.midnightDeadlineEpochMs
                     )
                     engine.sweepAllLimitedAppsForBreaches()
+                    val trustedNow = container.clockTamperGuard.evaluate(state).trustedNowMs
+                    val focusActive = container.database.focusModeDao().getAllFocusModesOnce()
+                        .any { engine.isFocusModeActive(it, trustedNow, state) }
+                    container.focusDndController.syncWithFocusState(focusActive)
                     delay(15_000L)
                 }
             }

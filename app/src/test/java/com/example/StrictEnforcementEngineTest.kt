@@ -10,7 +10,9 @@ import com.example.data.local.FocusModeDao
 import com.example.data.local.FocusModeEntity
 import com.example.data.usage.BlockReasonType
 import com.example.data.usage.UsageStatsReader
+import com.example.domain.BangladeshiHolidayResolver
 import com.example.domain.ClockTamperGuard
+import com.example.domain.DefaultFocusModeSeeder
 import com.example.domain.PolicyMutationResult
 import com.example.domain.StrictEnforcementEngine
 import kotlinx.coroutines.flow.Flow
@@ -159,6 +161,202 @@ class StrictEnforcementEngineTest {
         fakeWallClockMs += 65L * 60_000L
         fakeElapsedMs += 65L * 60_000L
         assertTrue(engine.deleteFocusMode(storedId) is PolicyMutationResult.AppliedImmediately)
+    }
+
+    @Test
+    fun `default night focus 10 PM to 6 AM blocks every night except Thursday night`() = runTest {
+        val nightFocus = FocusModeEntity(
+            name = "Night Focus (10 PM – 6 AM)",
+            targetPackagesCsv = "com.android.chrome,com.instagram.android",
+            scheduleType = FocusModeEntity.TYPE_DAILY,
+            startMinuteOfDay = DefaultFocusModeSeeder.START_10_PM_MINUTES,
+            endMinuteOfDay = DefaultFocusModeSeeder.END_6_AM_MINUTES,
+            daysOfWeekMask = DefaultFocusModeSeeder.MASK_ALL_EXCEPT_THURSDAY_NIGHT,
+            isEnabled = true
+        )
+
+        // 2026-11-25 is Wednesday, 2026-11-26 is Thursday, 2026-11-27 is Friday
+        val wed2230 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 25, 22, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val thu0530 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 5, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val thu2230 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 22, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val fri0530 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 27, 5, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val fri2230 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 27, 22, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        assertTrue(engine.isFocusModeActive(nightFocus, wed2230))
+        assertTrue(engine.isFocusModeActive(nightFocus, thu0530))
+        assertFalse(engine.isFocusModeActive(nightFocus, thu2230))
+        assertFalse(engine.isFocusModeActive(nightFocus, fri0530))
+        assertTrue(engine.isFocusModeActive(nightFocus, fri2230))
+    }
+
+    @Test
+    fun `holiday unrestricted mode pauses limits and focus during Thu 6 PM to Fri 6 PM and Bangladeshi holidays`() = runTest {
+        val resolver = BangladeshiHolidayResolver(context = null)
+
+        // 2026-11-26 is Thursday, 2026-11-27 is Friday
+        val thu1759 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 17, 59, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val thu1800 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 18, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val fri1759 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 27, 17, 59, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val fri1800 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 27, 18, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        assertFalse(resolver.evaluateHoliday(thu1759).isHolidayNow)
+        assertTrue(resolver.evaluateHoliday(thu1800).isHolidayNow)
+        assertTrue(resolver.evaluateHoliday(fri1759).isHolidayNow)
+        assertFalse(resolver.evaluateHoliday(fri1800).isHolidayNow)
+
+        // Fixed Bangladeshi National Holiday: Dec 16 Victory Day (Wednesday in 2026)
+        val victoryDay = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 16, 11, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val victoryStatus = resolver.evaluateHoliday(victoryDay)
+        assertTrue(victoryStatus.isHolidayNow)
+        assertTrue(victoryStatus.holidayName!!.contains("Victory Day"))
+
+        // Known Calendar titles (English & Bengali)
+        assertTrue(BangladeshiHolidayResolver.isKnownBangladeshiHolidayTitle("Eid-ul-Fitr"))
+        assertTrue(BangladeshiHolidayResolver.isKnownBangladeshiHolidayTitle("ঈদুল আজহা"))
+        assertTrue(BangladeshiHolidayResolver.isKnownBangladeshiHolidayTitle("Durga Puja"))
+        assertFalse(BangladeshiHolidayResolver.isKnownBangladeshiHolidayTitle("Dentist Appointment"))
+
+        // End-to-end engine check: Enable Holiday Mode on Tue -> Advance cleanly to Thu 18:30 -> app limit & focus paused
+        engine.updateAppLimit("com.social.app", "Social", 5, 1)
+        val enableRes = engine.setHolidayUnrestrictedEnabled(true)
+        assertTrue(enableRes is PolicyMutationResult.AppliedImmediately)
+
+        // Advance both wall and monotonic clocks to Thursday 18:30 (52.5 hours from Tue 14:00)
+        val deltaToThu1830 = (thu1800 + 30L * 60_000L) - fakeWallClockMs
+        fakeWallClockMs += deltaToThu1830
+        fakeElapsedMs += deltaToThu1830
+
+        val decisionOnHoliday = engine.evaluatePackageAccess("com.social.app", isNewLaunch = true, addActiveSeconds = 600L)
+        assertFalse(decisionOnHoliday.isBlocked)
+
+        // Turn off Holiday Mode -> immediately enforces again
+        val disableRes = engine.setHolidayUnrestrictedEnabled(false)
+        assertTrue(disableRes is PolicyMutationResult.AppliedImmediately)
+        val decisionWhenOff = engine.evaluatePackageAccess("com.social.app", isNewLaunch = true, addActiveSeconds = 600L)
+        assertTrue(decisionWhenOff.isBlocked)
+    }
+
+    @Test
+    fun `default night focus is editable when inactive and strictly locked while active`() = runTest {
+        val defaultId = focusDao.upsertFocusMode(
+            FocusModeEntity(
+                name = DefaultFocusModeSeeder.DEFAULT_NIGHT_FOCUS_NAME,
+                targetPackagesCsv = "com.android.chrome,com.instagram.android",
+                scheduleType = FocusModeEntity.TYPE_DAILY,
+                daysOfWeekMask = DefaultFocusModeSeeder.MASK_ALL_EXCEPT_THURSDAY_NIGHT,
+                startMinuteOfDay = DefaultFocusModeSeeder.START_10_PM_MINUTES,
+                endMinuteOfDay = DefaultFocusModeSeeder.END_6_AM_MINUTES,
+                isEnabled = true,
+                isDefaultLocked = false
+            )
+        )
+
+        // At 14:00 (inactive daytime), Night Focus MUST be editable and toggleable
+        val editDaytime = engine.saveFocusMode(
+            FocusModeEntity(
+                id = defaultId,
+                name = "Night Focus Custom",
+                targetPackagesCsv = "com.android.chrome",
+                scheduleType = FocusModeEntity.TYPE_DAILY,
+                daysOfWeekMask = DefaultFocusModeSeeder.MASK_ALL_EXCEPT_THURSDAY_NIGHT,
+                startMinuteOfDay = 23 * 60,
+                endMinuteOfDay = 6 * 60,
+                isEnabled = true
+            )
+        )
+        assertTrue(editDaytime is PolicyMutationResult.AppliedImmediately)
+        assertEquals("Night Focus Custom", focusDao.getFocusModeById(defaultId)!!.name)
+
+        // Advance cleanly to 23:30 (now ACTIVE) -> editing, disabling, deleting must be rejected
+        fakeWallClockMs += 9L * 3600_000L + 30L * 60_000L
+        fakeElapsedMs += 9L * 3600_000L + 30L * 60_000L
+        assertTrue(engine.toggleFocusMode(defaultId, false) is PolicyMutationResult.Rejected)
+        assertTrue(engine.deleteFocusMode(defaultId) is PolicyMutationResult.Rejected)
+        assertTrue(
+            engine.saveFocusMode(focusDao.getFocusModeById(defaultId)!!.copy(name = "Bypass"))
+                is PolicyMutationResult.Rejected
+        )
+    }
+
+    @Test
+    fun `settings shield protects device admin and uninstall whenever enabled even with only daytime scheduled focus`() = runTest {
+        val state = engine.ensureStateAndCheckMidnight()
+        assertTrue(state.settingsShieldEnabled)
+
+        // Even with zero app limits and zero focus modes, critical tamper actions (Device Admin / Uninstall) MUST be shielded
+        assertTrue(engine.shouldShieldSettingsNow(isTamperCriticalAction = true).first)
+        assertTrue(
+            engine.evaluateSettingsShieldSync(
+                state = state,
+                limits = emptyList(),
+                focusModes = emptyList(),
+                isTamperCriticalAction = true
+            ).first
+        )
+
+        // With scheduled Night Focus enabled (even inactive during daytime), Date & Time is also shielded
+        val nightFocus = FocusModeEntity(
+            name = DefaultFocusModeSeeder.DEFAULT_NIGHT_FOCUS_NAME,
+            targetPackagesCsv = "com.android.chrome",
+            scheduleType = FocusModeEntity.TYPE_DAILY,
+            daysOfWeekMask = DefaultFocusModeSeeder.MASK_ALL_EXCEPT_THURSDAY_NIGHT,
+            startMinuteOfDay = DefaultFocusModeSeeder.START_10_PM_MINUTES,
+            endMinuteOfDay = DefaultFocusModeSeeder.END_6_AM_MINUTES,
+            isEnabled = true
+        )
+        focusDao.upsertFocusMode(nightFocus)
+        assertTrue(engine.shouldShieldSettingsNow(isTamperCriticalAction = false).first)
+        assertTrue(
+            engine.evaluateSettingsShieldSync(
+                state = state,
+                limits = emptyList(),
+                focusModes = listOf(nightFocus),
+                isTamperCriticalAction = false
+            ).first
+        )
+
+        // When unlocked, user may explicitly pause Settings Shield to uninstall/deactivate
+        assertTrue(engine.setSettingsShieldEnabled(false) is PolicyMutationResult.AppliedImmediately)
+        val pausedState = engine.ensureStateAndCheckMidnight()
+        assertFalse(engine.shouldShieldSettingsNow(isTamperCriticalAction = true).first)
+        assertFalse(
+            engine.evaluateSettingsShieldSync(
+                state = pausedState,
+                limits = emptyList(),
+                focusModes = listOf(nightFocus),
+                isTamperCriticalAction = true
+            ).first
+        )
     }
 }
 

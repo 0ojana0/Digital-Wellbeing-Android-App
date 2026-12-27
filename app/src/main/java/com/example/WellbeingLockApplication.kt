@@ -8,8 +8,11 @@ import android.content.Intent
 import android.os.Build
 import com.example.data.local.WellbeingDatabase
 import com.example.data.usage.UsageStatsRepository
+import com.example.domain.BangladeshiHolidayResolver
 import com.example.domain.ClockTamperGuard
+import com.example.domain.DefaultFocusModeSeeder
 import com.example.domain.StrictEnforcementEngine
+import com.example.guard.FocusDndController
 import com.example.guard.MidnightResetReceiver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,13 +23,16 @@ class AppContainer(context: Context) {
     val database: WellbeingDatabase = WellbeingDatabase.getInstance(context)
     val usageStatsRepository: UsageStatsRepository = UsageStatsRepository(context)
     val clockTamperGuard: ClockTamperGuard = ClockTamperGuard()
+    val holidayResolver: BangladeshiHolidayResolver = BangladeshiHolidayResolver(context)
+    val focusDndController: FocusDndController = FocusDndController(context)
     val enforcementEngine: StrictEnforcementEngine = StrictEnforcementEngine(
         appLimitDao = database.appLimitDao(),
         dailyLaunchStatDao = database.dailyLaunchStatDao(),
         focusModeDao = database.focusModeDao(),
         enforcementStateDao = database.enforcementStateDao(),
         usageStatsRepository = usageStatsRepository,
-        clockTamperGuard = clockTamperGuard
+        clockTamperGuard = clockTamperGuard,
+        holidayProvider = holidayResolver
     )
 }
 
@@ -40,8 +46,16 @@ class WellbeingLockApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         appScope.launch {
+            DefaultFocusModeSeeder.seedIfNeeded(
+                context = this@WellbeingLockApplication,
+                focusModeDao = container.database.focusModeDao()
+            )
             val state = container.enforcementEngine.ensureStateAndCheckMidnight()
             scheduleNextMidnightAlarm(this@WellbeingLockApplication, state.midnightDeadlineEpochMs)
+            val trustedNow = container.clockTamperGuard.evaluate(state).trustedNowMs
+            val focusActive = container.database.focusModeDao().getAllFocusModesOnce()
+                .any { container.enforcementEngine.isFocusModeActive(it, trustedNow, state) }
+            container.focusDndController.syncWithFocusState(focusActive)
         }
     }
 

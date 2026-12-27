@@ -1,5 +1,6 @@
 package com.example.ui.focus
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +22,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +46,7 @@ import com.example.R
 import com.example.data.local.FocusModeEntity
 import com.example.ui.FocusModeUiItem
 import com.example.ui.WellbeingUiState
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.common.StatusPill
 import com.example.ui.common.formatDayMaskShort
 import com.example.ui.common.formatMinuteOfDay
@@ -100,6 +104,46 @@ fun FocusModeScreen(
                 }
             }
 
+            if (uiState.activeHolidayStatus.isHolidayNow) {
+                item(key = "focus_holiday_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("focus_holiday_active_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EventAvailable,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Holiday Unrestricted Active",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "${uiState.activeHolidayStatus.holidayName ?: "Holiday"} — Focus Mode blocking is paused until the holiday ends.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (uiState.focusModes.isEmpty()) {
                 item(key = "focus_empty_state") {
                     Card(
@@ -146,6 +190,10 @@ fun FocusModeScreen(
                     )
                 }
             }
+
+            item(key = "author_footer") {
+                AuthorAttributionFooter()
+            }
         }
 
         ExtendedFloatingActionButton(
@@ -170,6 +218,7 @@ private fun FocusModeCard(
 ) {
     val extendedColors = LocalWellbeingColors.current
     val mode = item.entity
+    val isLocked = item.isActiveNow
 
     val scheduleSummary = if (mode.scheduleType == FocusModeEntity.TYPE_DAILY) {
         "${formatMinuteOfDay(mode.startMinuteOfDay)} – ${formatMinuteOfDay(mode.endMinuteOfDay)}  •  ${formatDayMaskShort(mode.daysOfWeekMask)}"
@@ -189,6 +238,7 @@ private fun FocusModeCard(
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (!isLocked) Modifier.clickable(onClick = onEdit) else Modifier)
             .testTag("focus_mode_card_${mode.id}")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -207,7 +257,8 @@ private fun FocusModeCard(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (item.isActiveNow) {
                             StatusPill(
@@ -239,7 +290,7 @@ private fun FocusModeCard(
                     )
                 }
 
-                if (item.isActiveNow) {
+                if (isLocked) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = "Focus Mode active and locked",
@@ -280,28 +331,28 @@ private fun FocusModeCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (!item.isActiveNow) {
-                Spacer(modifier = Modifier.height(8.dp))
+            if (!isLocked) {
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    FilledTonalButton(
                         onClick = onEdit,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("focus_edit_${mode.id}")
+                        modifier = Modifier.testTag("focus_edit_${mode.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Edit,
-                            contentDescription = "Edit ${mode.name}"
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit")
                     }
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("focus_delete_${mode.id}")
+                        modifier = Modifier.testTag("focus_delete_${mode.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Delete,

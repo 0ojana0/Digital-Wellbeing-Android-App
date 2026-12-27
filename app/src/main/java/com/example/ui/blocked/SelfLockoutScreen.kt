@@ -35,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.common.StatusPill
 import com.example.ui.theme.LocalWellbeingColors
 import com.example.ui.theme.MonoDisplayTimerStyle
@@ -204,6 +205,9 @@ fun SelfLockoutScreen(
                 ) {
                     Text(text = stringResource(R.string.blocked_return_home))
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                AuthorAttributionFooter()
             }
         }
     }

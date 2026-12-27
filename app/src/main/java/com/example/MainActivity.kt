@@ -133,6 +133,18 @@ private fun WellbeingLockAppRoot(
         onResult = { viewModel.refreshAllData() }
     )
 
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            viewModel.refreshAllData()
+            if (granted) {
+                viewModel.postSnackbarMessage("Calendar access granted — Bangladeshi holidays synced.")
+            } else {
+                viewModel.postSnackbarMessage("Calendar denied. Weekly Thu 6 PM – Fri 6 PM & fixed BD national holidays still work.")
+            }
+        }
+    )
+
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { viewModel.refreshAllData() }
@@ -362,6 +374,21 @@ private fun WellbeingLockAppRoot(
                                         GuardPermissionsHelper.deviceAdminEnrollmentIntent(context)
                                     )
                                 },
+                                onOpenExactAlarmSettings = {
+                                    GuardPermissionsHelper.launchSafely(
+                                        context,
+                                        GuardPermissionsHelper.exactAlarmSettingsIntent(context)
+                                    )
+                                },
+                                onOpenDndAccessSettings = {
+                                    GuardPermissionsHelper.launchSafely(
+                                        context,
+                                        GuardPermissionsHelper.dndAccessSettingsIntent()
+                                    )
+                                },
+                                onRequestCalendarPermission = {
+                                    calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                },
                                 onRequestNotifications = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -370,10 +397,12 @@ private fun WellbeingLockAppRoot(
                                 onOpenBatteryOptimization = {
                                     GuardPermissionsHelper.launchSafely(
                                         context,
+                                        GuardPermissionsHelper.directBatteryOptimizationIntent(context),
                                         GuardPermissionsHelper.batteryOptimizationSettingsIntent()
                                     )
                                 },
-                                onToggleSettingsShield = viewModel::setSettingsShieldEnabled
+                                onToggleSettingsShield = viewModel::setSettingsShieldEnabled,
+                                onToggleHolidayUnrestricted = viewModel::setHolidayUnrestrictedEnabled
                             )
                         }
                     }

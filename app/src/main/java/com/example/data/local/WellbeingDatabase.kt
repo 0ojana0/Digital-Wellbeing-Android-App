@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -12,7 +14,7 @@ import androidx.room.RoomDatabase
         FocusModeEntity::class,
         EnforcementStateEntity::class
     ],
-    version = 1,
+    version = 4,
     exportSchema = false
 )
 abstract class WellbeingDatabase : RoomDatabase() {
@@ -22,6 +24,28 @@ abstract class WellbeingDatabase : RoomDatabase() {
     abstract fun enforcementStateDao(): EnforcementStateDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE enforcement_state ADD COLUMN holidayUnrestrictedEnabled INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE focus_modes ADD COLUMN isDefaultLocked INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE focus_modes SET isDefaultLocked = 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: WellbeingDatabase? = null
 
@@ -32,6 +56,7 @@ abstract class WellbeingDatabase : RoomDatabase() {
                     WellbeingDatabase::class.java,
                     "wellbeing_lock_db"
                 )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { INSTANCE = it }

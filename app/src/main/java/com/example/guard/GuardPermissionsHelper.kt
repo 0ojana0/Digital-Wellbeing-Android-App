@@ -1,7 +1,9 @@
 package com.example.guard
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -24,6 +26,9 @@ object GuardPermissionsHelper {
             accessibilityEnabled = isAccessibilityServiceEnabled(context),
             overlayPermissionGranted = canDrawOverlays(context),
             deviceAdminActive = isDeviceAdminActive(context),
+            exactAlarmGranted = canScheduleExactAlarms(context),
+            dndAccessGranted = isDoNotDisturbGranted(context),
+            calendarReadGranted = isCalendarPermissionGranted(context),
             notificationsGranted = isNotificationPermissionGranted(context),
             ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
         )
@@ -68,6 +73,25 @@ object GuardPermissionsHelper {
             ?: return false
         val component = ComponentName(context, StrictDeviceAdminReceiver::class.java)
         return dpm.isAdminActive(component)
+    }
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return am.canScheduleExactAlarms()
+    }
+
+    fun isDoNotDisturbGranted(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        return nm.isNotificationPolicyAccessGranted
+    }
+
+    fun isCalendarPermissionGranted(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun isNotificationPermissionGranted(context: Context): Boolean {
@@ -122,6 +146,33 @@ object GuardPermissionsHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun exactAlarmSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    fun dndAccessSettingsIntent(): Intent {
+        return Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun directBatteryOptimizationIntent(context: Context): Intent {
+        return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }

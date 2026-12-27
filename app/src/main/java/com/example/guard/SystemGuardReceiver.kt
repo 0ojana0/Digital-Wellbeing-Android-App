@@ -36,6 +36,10 @@ class SystemGuardReceiver : BroadcastReceiver() {
                             state.midnightDeadlineEpochMs
                         )
                         app.container.enforcementEngine.sweepAllLimitedAppsForBreaches()
+                        val trustedNow = app.container.clockTamperGuard.evaluate(state).trustedNowMs
+                        val focusActive = app.container.database.focusModeDao().getAllFocusModesOnce()
+                            .any { app.container.enforcementEngine.isFocusModeActive(it, trustedNow, state) }
+                        app.container.focusDndController.syncWithFocusState(focusActive)
                         StrictGuardForegroundService.startIfPermitted(context)
                     }
                 }

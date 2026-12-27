@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,11 +24,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import com.example.R
 import com.example.ui.theme.MonoBadgeStyle
 import java.util.Locale
 
@@ -106,6 +111,22 @@ fun StatusPill(
     }
 }
 
+@Composable
+fun AuthorAttributionFooter(
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = stringResource(R.string.author_credit),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("author_attribution_footer")
+    )
+}
+
 fun formatDurationReadable(millis: Long): String {
     val totalMinutes = (millis / 60_000L).toInt()
     val totalSeconds = (millis / 1_000L).toInt()
@@ -138,6 +159,7 @@ fun formatMinuteOfDay(minuteOfDay: Int): String {
 
 fun formatDayMaskShort(mask: Int): String {
     if (mask == 0b1111111) return "Every day"
+    if (mask == 0b1110111) return "Every night except Thu"
     if (mask == 0b0011111) return "Weekdays"
     if (mask == 0b1100000) return "Weekends"
     val labels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

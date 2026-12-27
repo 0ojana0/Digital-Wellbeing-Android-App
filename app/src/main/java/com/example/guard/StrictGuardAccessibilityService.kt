@@ -88,8 +88,15 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastOverlayDismissedAtMs: Long = 0L
 
+    @Volatile
+    private var isEjectingSettings: Boolean = false
+
+    @Volatile
+    private var lastSettingsEjectAtMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         val app = WellbeingLockApplication.from(this)
         overlayController = AccessibilityBlockOverlayController(
             context = this,
@@ -132,8 +139,19 @@ class StrictGuardAccessibilityService : AccessibilityService() {
                     lastUsageSyncMsByPkg.clear()
                     preloadTodayStats(s.currentLogicalDayKey)
                 }
+                syncFocusDndState()
             }
         }
+    }
+
+    private fun syncFocusDndState() {
+        val app = WellbeingLockApplication.from(this)
+        val state = cachedState ?: return
+        val trustedNow = app.container.clockTamperGuard.evaluate(state).trustedNowMs
+        val anyFocusActive = cachedFocusModes.any {
+            app.container.enforcementEngine.isFocusModeActive(it, trustedNow, state)
+        }
+        app.container.focusDndController.syncWithFocusState(anyFocusActive)
     }
 
     private suspend fun preloadTodayStats(dayKey: String) {
@@ -150,6 +168,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString()
+        val className = event.className?.toString()
 
         // If ForceStopAutomator is actively killing a blocked app in Settings behind our opaque mask,
         // route Settings events to it and do NOT let Settings Shield interfere.
@@ -166,17 +185,26 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (!pkg.isNullOrBlank()) {
-                    handleForegroundPackageEvent(pkg)
+                    if (isSettingsOrInstallerPackage(pkg) || pkg == "android") {
+                        lastTrackedForegroundPackage = pkg
+                        activeSessionPkg = null
+                        inspectSettingsBypassTree(pkg, className, event.source)
+                    } else {
+                        if (pkg == "com.android.vending") {
+                            inspectSettingsBypassTree(pkg, className, event.source)
+                        }
+                        handleForegroundPackageEvent(pkg)
+                    }
                 }
             }
 
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                inspectAllVisibleWindows()
+                inspectAllVisibleWindows(className)
             }
 
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (pkg != null && isSettingsOrInstallerPackage(pkg)) {
-                    inspectSettingsBypassTree(pkg)
+                if (pkg != null && isSettingsOrSystemTamperPackage(pkg)) {
+                    inspectSettingsBypassTree(pkg, className, event.source)
                 }
             }
         }
@@ -187,10 +215,13 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         monitorTickerJob?.cancel()
         cacheObserverJob?.cancel()
         if (::forceStopAutomator.isInitialized) forceStopAutomator.cancel()
-        if (::overlayController.isInitialized) overlayController.dismiss()
+        if (::overlayController.isInitialized) overlayController.dismissAll()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -214,7 +245,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         if (isSettingsOrInstallerPackage(pkg)) {
             lastTrackedForegroundPackage = pkg
             activeSessionPkg = null
-            inspectSettingsBypassTree(pkg)
+            inspectSettingsBypassTree(pkg, null, null)
             return
         }
 
@@ -263,12 +294,14 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         if (eval.isMidnightReached) return null
 
         val trustedNow = eval.trustedNowMs
+        if (engine.isHolidayUnrestrictedActive(state, trustedNow)) return null
+
         val todayKey = state.currentLogicalDayKey
         val label = app.container.usageStatsRepository.getAppLabel(pkg)
 
         // 1. Active Focus Mode
         val blockingFocus = cachedFocusModes.firstOrNull { mode ->
-            engine.isFocusModeActive(mode, trustedNow) && pkg in mode.targetPackageSet()
+            engine.isFocusModeActive(mode, trustedNow, state) && pkg in mode.targetPackageSet()
         }
         if (blockingFocus != null) {
             return BlockDecision(
@@ -335,16 +368,22 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Multi-window / Split-screen / Picture-in-Picture guard: inspects every visible TYPE_APPLICATION
-     * window on screen synchronously via cache + asynchronously via engine.
+     * Multi-window / Split-screen / Picture-in-Picture guard: inspects every visible window on
+     * screen synchronously (including Settings/Installer/system dialogs) + asynchronously via engine.
      */
-    private fun inspectAllVisibleWindows() {
+    private fun inspectAllVisibleWindows(eventClassName: String? = null) {
+        // First inspect any Settings, PackageInstaller, or Android dialog windows across ALL windows
+        val tamperPkg = findVisibleSettingsOrTamperPackage()
+        if (tamperPkg != null) {
+            inspectSettingsBypassTree(tamperPkg, eventClassName, null)
+        }
+
         val visibleApps = collectVisibleNonLauncherAppPackages()
         if (visibleApps.isEmpty()) return
 
         for (pkg in visibleApps) {
             if (isSettingsOrInstallerPackage(pkg)) {
-                inspectSettingsBypassTree(pkg)
+                inspectSettingsBypassTree(pkg, eventClassName, null)
                 continue
             }
             val instant = evaluateInstantBlockSync(pkg, isNewLaunch = false)
@@ -376,6 +415,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     /**
      * 500ms high-precision continuous loop:
      * - Inspects ONLY real TYPE_APPLICATION windows (never tricked by the underlying launcher!).
+     * - Checks Settings/Installer/Dialog windows even in split-screen mode.
      * - Tracks exact monotonic elapsed seconds for the active app so passive video playback cuts off
      *   at the exact limit second.
      * - Reconciles with UsageStatsManager only every 10s per app so the loop stays instant & lag-free.
@@ -389,6 +429,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
 
             while (isActive) {
                 delay(500L)
+                syncFocusDndState()
 
                 if (::forceStopAutomator.isInitialized && forceStopAutomator.isRunning) {
                     continue
@@ -401,6 +442,12 @@ class StrictGuardAccessibilityService : AccessibilityService() {
                     continue
                 }
 
+                // Always check Settings / PackageInstaller / Device Admin dialogs first (even in split screen)
+                val visibleTamperPkg = findVisibleSettingsOrTamperPackage()
+                if (visibleTamperPkg != null) {
+                    inspectSettingsBypassTree(visibleTamperPkg, null, null)
+                }
+
                 val visibleApps = collectVisibleNonLauncherAppPackages()
                 val activePkg = visibleApps.firstOrNull() ?: queryRecentForegroundPackageFromUsageStats()
 
@@ -411,7 +458,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
 
                 if (isSettingsOrInstallerPackage(activePkg)) {
                     activeSessionPkg = null
-                    inspectSettingsBypassTree(activePkg)
+                    inspectSettingsBypassTree(activePkg, null, null)
                     continue
                 }
 
@@ -554,51 +601,175 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun inspectSettingsBypassTree(settingsPkg: String) {
-        if (::forceStopAutomator.isInitialized && forceStopAutomator.isRunning) return
-
-        val rootNode = runCatching { rootInActiveWindow }.getOrNull() ?: return
-        val collectedText = StringBuilder()
-        collectNodeText(rootNode, collectedText, maxNodes = 120)
-        val screenText = collectedText.toString().lowercase()
-        if (screenText.isBlank()) return
-
-        val mentionsOurApp = screenText.contains("wellbeing lock") ||
-            screenText.contains(packageName.lowercase())
-
-        val isDateTimeScreen = DATE_TIME_KEYWORDS.any { screenText.contains(it) }
-        val isDangerousAppControl = mentionsOurApp && DANGEROUS_SETTINGS_KEYWORDS.any { screenText.contains(it) }
-        val isPackageInstallerOnUs = settingsPkg.contains("packageinstaller") && mentionsOurApp
-
-        if (!isDateTimeScreen && !isDangerousAppControl && !isPackageInstallerOnUs) return
-
-        val reasonDetail = when {
-            isDateTimeScreen ->
-                "Changing system Date & Time or Timezone is blocked while strict rules are active."
-            isPackageInstallerOnUs ->
-                "Uninstalling Wellbeing Lock is blocked by the Anti-Bypass Shield."
-            else ->
-                "Modifying Wellbeing Lock permissions, Force Stop, Clear Data, Accessibility, or Device Admin is blocked."
-        }
-
-        serviceScope.launch {
-            val engine = WellbeingLockApplication.from(this@StrictGuardAccessibilityService)
-                .container.enforcementEngine
-            val (shouldShield, unlockEpochMs) = engine.shouldShieldSettingsNow()
-            if (shouldShield) {
-                maskKillAndEjectTarget(
-                    BlockDecision(
-                        isBlocked = true,
-                        reasonType = BlockReasonType.ANTI_BYPASS_SHIELD,
-                        targetPackage = settingsPkg,
-                        targetAppLabel = "System Settings",
-                        headline = "Anti-Bypass Shield Triggered",
-                        detail = reasonDetail,
-                        unlockEpochMs = unlockEpochMs
-                    )
-                )
+    private fun findVisibleSettingsOrTamperPackage(): String? {
+        runCatching {
+            val activePkg = rootInActiveWindow?.packageName?.toString()
+            if (!activePkg.isNullOrBlank() && isSettingsOrSystemTamperPackage(activePkg)) {
+                return activePkg
             }
         }
+        runCatching {
+            val currentWindows = windows ?: return null
+            for (window in currentWindows) {
+                val pkg = window.root?.packageName?.toString() ?: continue
+                if (isSettingsOrSystemTamperPackage(pkg)) {
+                    return pkg
+                }
+            }
+        }
+        return null
+    }
+
+    private fun inspectSettingsBypassTree(
+        settingsPkg: String,
+        eventClassName: String?,
+        eventSource: AccessibilityNodeInfo?
+    ) {
+        if (::forceStopAutomator.isInitialized && forceStopAutomator.isRunning) return
+
+        val collectedText = StringBuilder()
+        val counter = intArrayOf(0)
+        val maxNodes = 420
+
+        if (eventSource != null) {
+            collectNodeText(eventSource, collectedText, maxNodes, counter)
+        }
+        runCatching { rootInActiveWindow }.getOrNull()?.let { root ->
+            val rootPkg = root.packageName?.toString()
+            if (rootPkg == null || rootPkg == settingsPkg || isSettingsOrSystemTamperPackage(rootPkg)) {
+                collectNodeText(root, collectedText, maxNodes, counter)
+            }
+        }
+        runCatching {
+            val currentWindows = windows
+            if (currentWindows != null) {
+                for (window in currentWindows) {
+                    if (counter[0] >= maxNodes) break
+                    val root = window.root ?: continue
+                    val wPkg = root.packageName?.toString() ?: continue
+                    if (wPkg == settingsPkg || isSettingsOrSystemTamperPackage(wPkg)) {
+                        collectNodeText(root, collectedText, maxNodes, counter)
+                    }
+                }
+            }
+        }
+
+        val screenText = collectedText.toString().lowercase()
+        val classNameLower = eventClassName?.lowercase().orEmpty()
+        if (screenText.isBlank() && classNameLower.isBlank()) return
+
+        val mentionsOurApp = screenText.contains("wellbeing lock") ||
+            screenText.contains("wellbeinglock") ||
+            screenText.contains("uninstall shield") ||
+            screenText.contains(packageName.lowercase()) ||
+            screenText.contains("strictdeviceadminreceiver") ||
+            screenText.contains("disabling wellbeing lock")
+
+        // 1. Device Admin deactivation (allow initial activation when not yet active)
+        val isDeviceAdminContext = classNameLower.contains("deviceadmin") ||
+            screenText.contains("device admin") ||
+            screenText.contains("deactivate this device admin") ||
+            screenText.contains("remove active admin") ||
+            screenText.contains("uninstall shield") ||
+            screenText.contains("disabling wellbeing lock")
+        val hasDeactivateLanguage = screenText.contains("deactivate") ||
+            screenText.contains("remove active admin") ||
+            screenText.contains("disabling wellbeing lock")
+        val isDeviceAdminDeactivate = isDeviceAdminContext && mentionsOurApp &&
+            (GuardPermissionsHelper.isDeviceAdminActive(this) || hasDeactivateLanguage)
+
+        // 2. Uninstall dialog / PackageInstaller / Play Store uninstall
+        val hasUninstallLanguage = classNameLower.contains("uninstall") ||
+            screenText.contains("uninstall") ||
+            screenText.contains("do you want to delete") ||
+            screenText.contains("remove this app")
+        val isUninstallAttempt = mentionsOurApp && hasUninstallLanguage
+
+        // 3. Wellbeing Lock App Info tamper (Force Stop, Clear Storage/Data, Disable)
+        val isAppInfoTamper = mentionsOurApp && (
+            classNameLower.contains("installedappdetails") ||
+                classNameLower.contains("appinfo") ||
+                screenText.contains("force stop") ||
+                screenText.contains("clear storage") ||
+                screenText.contains("clear data") ||
+                screenText.contains("clear cache")
+            )
+
+        // 4. Accessibility Service disable (Accessibility is ALREADY running right now)
+        val isAccessibilityTamper = mentionsOurApp && (
+            classNameLower.contains("accessibilityservice") ||
+                classNameLower.contains("toggleaccessibility") ||
+                screenText.contains("use wellbeing lock") ||
+                screenText.contains("wellbeing lock shortcut") ||
+                screenText.contains("stop wellbeing lock") ||
+                screenText.contains("use service") ||
+                ((classNameLower.contains("accessibility") || screenText.contains("accessibility")) &&
+                    (screenText.contains("turn off") || screenText.contains("stop") || screenText.contains("deactivate") || screenText.contains("disable")))
+            )
+
+        // 5. Revoking already-granted permissions (never blocks initial setup when not yet granted)
+        val isPermissionRevokeAttempt = mentionsOurApp && (
+            ((screenText.contains("permit usage access") || screenText.contains("usage access")) &&
+                GuardPermissionsHelper.isUsageAccessGranted(this)) ||
+                ((screenText.contains("display over other apps") || screenText.contains("appear on top")) &&
+                    GuardPermissionsHelper.canDrawOverlays(this)) ||
+                (screenText.contains("do not disturb") &&
+                    GuardPermissionsHelper.isDoNotDisturbGranted(this)) ||
+                ((screenText.contains("alarms & reminders") || screenText.contains("allow setting alarms")) &&
+                    GuardPermissionsHelper.canScheduleExactAlarms(this)) ||
+                ((screenText.contains("battery optimization") || screenText.contains("battery usage")) &&
+                    GuardPermissionsHelper.isIgnoringBatteryOptimizations(this))
+            )
+
+        // 6. Date & Time / Timezone tampering
+        val isDateTimeScreen = settingsPkg != "com.android.vending" && (
+            classNameLower.contains("datetime") ||
+                classNameLower.contains("timezone") ||
+                DATE_TIME_KEYWORDS.any { screenText.contains(it) }
+            )
+
+        val isCriticalTamper = isDeviceAdminDeactivate ||
+            isUninstallAttempt ||
+            isAppInfoTamper ||
+            isAccessibilityTamper ||
+            isPermissionRevokeAttempt
+
+        if (!isCriticalTamper && !isDateTimeScreen) return
+
+        // 0ms SYNCHRONOUS SHIELD EVALUATION ON MAIN THREAD!
+        val engine = WellbeingLockApplication.from(this).container.enforcementEngine
+        val (shouldShield, unlockEpochMs) = engine.evaluateSettingsShieldSync(
+            state = cachedState,
+            limits = cachedLimits.values,
+            focusModes = cachedFocusModes,
+            isTamperCriticalAction = isCriticalTamper
+        )
+        if (!shouldShield) return
+
+        val reasonDetail = when {
+            isDeviceAdminDeactivate ->
+                "Deactivating Wellbeing Lock Device Admin is blocked by the Anti-Bypass Shield."
+            isUninstallAttempt ->
+                "Uninstalling Wellbeing Lock is blocked by the Anti-Bypass Shield."
+            isAccessibilityTamper ->
+                "Disabling Wellbeing Lock Accessibility Service is blocked by the Anti-Bypass Shield."
+            isDateTimeScreen ->
+                "Changing system Date & Time or Timezone is blocked while strict rules are active."
+            else ->
+                "Modifying Wellbeing Lock permissions, Force Stop, or Clear Storage is blocked by the Anti-Bypass Shield."
+        }
+
+        killAndEjectSettingsActivity(
+            BlockDecision(
+                isBlocked = true,
+                reasonType = BlockReasonType.ANTI_BYPASS_SHIELD,
+                targetPackage = settingsPkg,
+                targetAppLabel = "System Settings",
+                headline = "Anti-Bypass Shield Triggered",
+                detail = reasonDetail,
+                unlockEpochMs = unlockEpochMs
+            )
+        )
     }
 
     private fun collectNodeText(
@@ -611,6 +782,9 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         counter[0]++
         node.text?.let { if (it.isNotBlank()) out.append(it).append(' ') }
         node.contentDescription?.let { if (it.isNotBlank()) out.append(it).append(' ') }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.let { if (it.isNotBlank()) out.append(it).append(' ') }
+        }
         val count = node.childCount
         for (i in 0 until count) {
             if (counter[0] >= maxNodes) break
@@ -619,13 +793,94 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Immediately masks and ACTUALLY KILLS/FINISHES dangerous Settings & PackageInstaller
+     * activities (DeviceAdminAdd, UninstallerActivity, InstalledAppDetails, AccessibilitySettings)
+     * using a GLOBAL_ACTION_BACK cascade behind our FLAG_NOT_FOCUSABLE opaque overlay, followed by
+     * GLOBAL_ACTION_HOME + Home Intent + background process teardown.
+     */
+    private fun killAndEjectSettingsActivity(decision: BlockDecision) {
+        val targetPkg = decision.targetPackage
+
+        // 1. 0ms synchronous opaque overlay (blocks all touches immediately while letting BACK finish Settings!)
+        if (::overlayController.isInitialized) {
+            overlayController.show(
+                decision = decision,
+                statusNote = "Closing protected Settings screen…",
+                onReturnHomeClicked = {
+                    ejectHomeAndKillLegacy(targetPkg, dismissOverlayAfter = true)
+                }
+            )
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (isEjectingSettings && now - lastSettingsEjectAtMs < 450L) {
+            return
+        }
+        isEjectingSettings = true
+        lastSettingsEjectAtMs = now
+
+        // 2. Fire first BACK synchronously on the calling thread if possible, then finish cascade on Main
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                // Step A: Pop DeviceAdminAdd / UninstallerActivity / InstalledAppDetails / AlertDialog
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                delay(95L)
+
+                // Step B: Pop parent Settings screen (DeviceAdminSettings / App List / Accessibility)
+                if (findVisibleSettingsOrTamperPackage() != null) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(95L)
+                }
+
+                // Step C: One more BACK if still nested inside Settings
+                if (findVisibleSettingsOrTamperPackage() != null) {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(75L)
+                }
+
+                // Step D: Force exit to Home launcher
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                }
+                runCatching { startActivity(homeIntent) }
+
+                delay(160L)
+
+                // Step E: Tear down backgrounded Settings / PackageInstaller processes where OS permits
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                if (am != null) {
+                    val killList = linkedSetOf(
+                        targetPkg,
+                        "com.android.settings",
+                        "com.google.android.packageinstaller",
+                        "com.android.packageinstaller"
+                    )
+                    killList.filter { it.isNotBlank() && it != packageName && it != "android" }.forEach { pkg ->
+                        runCatching { am.killBackgroundProcesses(pkg) }
+                    }
+                }
+
+                if (::overlayController.isInitialized) {
+                    overlayController.updateStatusNote("Protected Settings activity closed.")
+                }
+            } finally {
+                isEjectingSettings = false
+            }
+        }
+    }
+
+    /**
      * Multi-layer immediate mask + audio stop + genuine Force-Stop SIGKILL + Home ejection:
      */
     private fun maskKillAndEjectTarget(decision: BlockDecision) {
         val targetPkg = decision.targetPackage
-        val isRealAppTarget = targetPkg.isNotBlank() &&
-            targetPkg != packageName &&
-            !isSettingsOrInstallerPackage(targetPkg)
+        if (isSettingsOrSystemTamperPackage(targetPkg)) {
+            killAndEjectSettingsActivity(decision)
+            return
+        }
+        val isRealAppTarget = targetPkg.isNotBlank() && targetPkg != packageName
 
         // 1. Instant 100% opaque Accessibility mask (0ms synchronous when on Main thread!)
         if (::overlayController.isInitialized) {
@@ -657,8 +912,8 @@ class StrictGuardAccessibilityService : AccessibilityService() {
             ejectHomeAndKillLegacy(targetPkg, dismissOverlayAfter = false)
         }
 
-        // 4. Optional BlockedActivity launch if overlay permission granted
-        if (!isRealAppTarget && GuardPermissionsHelper.canDrawOverlays(this)) {
+        // 4. Fallback BlockedActivity only if Accessibility overlay failed to attach
+        if (::overlayController.isInitialized && !overlayController.isShowing && GuardPermissionsHelper.canDrawOverlays(this)) {
             serviceScope.launch(Dispatchers.Main) {
                 val intent = BlockedActivity.createIntent(
                     context = this@StrictGuardAccessibilityService,
@@ -702,15 +957,12 @@ class StrictGuardAccessibilityService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_HOME)
             val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
             }
             runCatching { startActivity(homeIntent) }
             delay(180L)
 
-            if (targetPkg.isNotBlank() &&
-                targetPkg != packageName &&
-                !isSettingsOrInstallerPackage(targetPkg)
-            ) {
+            if (targetPkg.isNotBlank() && targetPkg != packageName && targetPkg != "android") {
                 runCatching {
                     val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                     am?.killBackgroundProcesses(targetPkg)
@@ -719,11 +971,17 @@ class StrictGuardAccessibilityService : AccessibilityService() {
 
             if (dismissOverlayAfter && ::overlayController.isInitialized) {
                 delay(140L)
-                val stillVisible = collectVisibleNonLauncherAppPackages().contains(targetPkg)
+                val stillVisible = if (isSettingsOrSystemTamperPackage(targetPkg)) {
+                    findVisibleSettingsOrTamperPackage() != null
+                } else {
+                    collectVisibleNonLauncherAppPackages().contains(targetPkg)
+                }
                 if (!stillVisible) {
                     lastOverlayDismissedAtMs = System.currentTimeMillis()
                     overlayController.dismiss()
                 } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(80L)
                     performGlobalAction(GLOBAL_ACTION_HOME)
                 }
             }
@@ -738,7 +996,7 @@ class StrictGuardAccessibilityService : AccessibilityService() {
         val elapsedSinceShow = System.currentTimeMillis() - overlayController.shownAtEpochMs
         if (elapsedSinceShow < 1_800L) return
         val visible = collectVisibleNonLauncherAppPackages()
-        if (blockedPkg !in visible) {
+        if (blockedPkg !in visible && (!isSettingsOrSystemTamperPackage(blockedPkg) || findVisibleSettingsOrTamperPackage() == null)) {
             lastOverlayDismissedAtMs = System.currentTimeMillis()
             overlayController.dismiss()
         }
@@ -754,12 +1012,34 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun isSettingsOrInstallerPackage(pkg: String): Boolean {
-        return pkg == "com.android.settings" ||
-            pkg == "com.google.android.packageinstaller" ||
-            pkg == "com.android.packageinstaller" ||
-            pkg == "com.samsung.android.settings" ||
-            pkg == "com.miui.securitycenter" ||
-            pkg == "com.coloros.safecenter"
+        val lower = pkg.lowercase()
+        return lower == "com.android.settings" ||
+            lower == "com.google.android.packageinstaller" ||
+            lower == "com.android.packageinstaller" ||
+            lower == "com.samsung.android.settings" ||
+            lower == "com.samsung.android.packageinstaller" ||
+            lower == "com.miui.securitycenter" ||
+            lower == "com.miui.packageinstaller" ||
+            lower == "com.coloros.safecenter" ||
+            lower == "com.oplus.safecenter" ||
+            lower == "com.oplus.appdetail" ||
+            lower == "com.coloros.appdetail" ||
+            lower == "com.oneplus.security" ||
+            lower == "com.vivo.permissionmanager" ||
+            lower == "com.huawei.systemmanager" ||
+            lower == "com.iqoo.secure" ||
+            lower.contains("packageinstaller") ||
+            lower.contains("permissioncontroller") ||
+            lower.endsWith(".settings") ||
+            lower.contains("securitycenter") ||
+            lower.contains("safecenter") ||
+            lower.contains("appdetail")
+    }
+
+    private fun isSettingsOrSystemTamperPackage(pkg: String): Boolean {
+        return isSettingsOrInstallerPackage(pkg) ||
+            pkg == "android" ||
+            pkg == "com.android.vending"
     }
 
     private fun isIgnoredSystemTransient(pkg: String): Boolean {
@@ -771,6 +1051,39 @@ class StrictGuardAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile
+        private var activeInstance: StrictGuardAccessibilityService? = null
+
+        /**
+         * Direct hook invoked by [StrictDeviceAdminReceiver.onDisableRequested] the instant
+         * someone attempts to deactivate Device Admin in Android Settings.
+         * Returns true if Settings Shield is armed and the deactivation screen is being killed.
+         */
+        fun onDeviceAdminDisableRequested(context: Context): Boolean {
+            val instance = activeInstance ?: return false
+            val engine = WellbeingLockApplication.from(context).container.enforcementEngine
+            val (shouldShield, unlockEpochMs) = engine.evaluateSettingsShieldSync(
+                state = instance.cachedState,
+                limits = instance.cachedLimits.values,
+                focusModes = instance.cachedFocusModes,
+                isTamperCriticalAction = true
+            )
+            if (!shouldShield) return false
+
+            instance.killAndEjectSettingsActivity(
+                BlockDecision(
+                    isBlocked = true,
+                    reasonType = BlockReasonType.ANTI_BYPASS_SHIELD,
+                    targetPackage = "com.android.settings",
+                    targetAppLabel = "Device Admin Settings",
+                    headline = "Anti-Bypass Shield Triggered",
+                    detail = "Deactivating Wellbeing Lock Device Admin is blocked. Pause Settings Shield inside Wellbeing Lock (when unlocked) first.",
+                    unlockEpochMs = unlockEpochMs
+                )
+            )
+            return true
+        }
+
         private val DATE_TIME_KEYWORDS = listOf(
             "set time automatically",
             "date & time",
@@ -780,20 +1093,6 @@ class StrictGuardAccessibilityService : AccessibilityService() {
             "use network-provided time",
             "set date",
             "set time"
-        )
-
-        private val DANGEROUS_SETTINGS_KEYWORDS = listOf(
-            "force stop",
-            "uninstall",
-            "clear storage",
-            "clear data",
-            "disable",
-            "deactivate",
-            "stop",
-            "use wellbeing lock",
-            "permit usage access",
-            "device admin",
-            "accessibility"
         )
     }
 }

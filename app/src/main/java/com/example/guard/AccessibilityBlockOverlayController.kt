@@ -96,7 +96,8 @@ class AccessibilityBlockOverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.CENTER
@@ -123,6 +124,10 @@ class AccessibilityBlockOverlayController(
                 dismissInternal()
             }
         }
+    }
+
+    fun dismissAll() {
+        dismiss()
     }
 
     private fun dismissInternal() {
@@ -311,6 +316,15 @@ class AccessibilityBlockOverlayController(
             dp(52)
         )
         container.addView(homeButton, btnLp)
+
+        val creditView = TextView(context).apply {
+            text = "Made by Ahmad Juhaer. Contact: ahmadjuhaer0@gmail.com"
+            setTextColor(Color.parseColor("#899392"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, 0)
+        }
+        container.addView(creditView)
 
         val containerLp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,

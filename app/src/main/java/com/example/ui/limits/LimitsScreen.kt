@@ -47,6 +47,7 @@ import com.example.data.local.AppLimitEntity
 import com.example.data.usage.InstalledAppInfo
 import com.example.ui.WellbeingUiState
 import com.example.ui.common.AppIconImage
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.common.StatusPill
 import com.example.ui.common.formatDurationReadable
 import com.example.ui.common.formatMinutesReadable
@@ -220,7 +221,9 @@ fun LimitsScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(16.dp)) }
+            item(key = "author_footer") {
+                AuthorAttributionFooter()
+            }
         }
     }
 }

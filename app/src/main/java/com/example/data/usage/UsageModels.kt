@@ -35,6 +35,9 @@ data class GuardPermissionsState(
     val accessibilityEnabled: Boolean,
     val overlayPermissionGranted: Boolean = false,
     val deviceAdminActive: Boolean,
+    val exactAlarmGranted: Boolean = false,
+    val dndAccessGranted: Boolean = false,
+    val calendarReadGranted: Boolean = false,
     val notificationsGranted: Boolean,
     val ignoringBatteryOptimizations: Boolean
 ) {
@@ -47,12 +50,15 @@ data class GuardPermissionsState(
             accessibilityEnabled,
             overlayPermissionGranted,
             deviceAdminActive,
+            exactAlarmGranted,
+            dndAccessGranted,
+            calendarReadGranted,
             notificationsGranted,
             ignoringBatteryOptimizations
         ).count { it }
 
     val totalCount: Int
-        get() = 6
+        get() = 9
 }
 
 enum class BlockReasonType {

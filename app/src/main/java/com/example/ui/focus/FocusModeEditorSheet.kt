@@ -394,23 +394,17 @@ private fun TimeStepperBox(
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                FilledTonalIconButton(
-                    onClick = onDecrement,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Filled.Remove, contentDescription = "Decrease $label time", modifier = Modifier.size(16.dp))
+                FilledTonalIconButton(onClick = onDecrement) {
+                    Icon(Icons.Filled.Remove, contentDescription = "Decrease $label time", modifier = Modifier.size(18.dp))
                 }
                 Text(
                     text = formatMinuteOfDay(minuteOfDay),
                     style = MonoMetricStyle
                 )
-                FilledTonalIconButton(
-                    onClick = onIncrement,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Increase $label time", modifier = Modifier.size(16.dp))
+                FilledTonalIconButton(onClick = onIncrement) {
+                    Icon(Icons.Filled.Add, contentDescription = "Increase $label time", modifier = Modifier.size(18.dp))
                 }
             }
         }

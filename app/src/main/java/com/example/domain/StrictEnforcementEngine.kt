@@ -28,7 +28,8 @@ class StrictEnforcementEngine(
     private val focusModeDao: FocusModeDao,
     private val enforcementStateDao: EnforcementStateDao,
     private val usageStatsRepository: UsageStatsReader,
-    val clockTamperGuard: ClockTamperGuard = ClockTamperGuard()
+    val clockTamperGuard: ClockTamperGuard = ClockTamperGuard(),
+    val holidayProvider: HolidayScheduleProvider = BangladeshiHolidayResolver()
 ) {
     private val mutex = Mutex()
 
@@ -55,7 +56,8 @@ class StrictEnforcementEngine(
         if (eval.isMidnightReached) {
             val newDayKey = eval.currentWallDayKey
             val promotedState = clockTamperGuard.createInitialState(
-                settingsShieldEnabled = existing.settingsShieldEnabled
+                settingsShieldEnabled = existing.settingsShieldEnabled,
+                holidayUnrestrictedEnabled = existing.holidayUnrestrictedEnabled
             ).copy(
                 currentLogicalDayKey = newDayKey,
                 midnightDeadlineEpochMs = clockTamperGuard.computeNextMidnightMs(eval.trustedNowMs)
@@ -143,9 +145,28 @@ class StrictEnforcementEngine(
         ensureStateAndCheckMidnight()
     }
 
+    fun getActiveHolidayStatus(state: EnforcementStateEntity?, trustedNowMs: Long): HolidayStatus {
+        if (state == null || !state.holidayUnrestrictedEnabled) {
+            return HolidayStatus(isHolidayNow = false)
+        }
+        return holidayProvider.evaluateHoliday(trustedNowMs)
+    }
+
+    fun isHolidayUnrestrictedActive(state: EnforcementStateEntity?, trustedNowMs: Long): Boolean {
+        return getActiveHolidayStatus(state, trustedNowMs).isHolidayNow
+    }
+
     fun isSelfLocked(state: EnforcementStateEntity?): Boolean {
         if (state == null) return false
-        return state.selfLockedDayKey != null && state.selfLockedDayKey == state.currentLogicalDayKey
+        val lockedToday = state.selfLockedDayKey != null && state.selfLockedDayKey == state.currentLogicalDayKey
+        if (!lockedToday) return false
+        if (state.holidayUnrestrictedEnabled) {
+            val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
+            if (isHolidayUnrestrictedActive(state, trustedNow)) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -320,7 +341,9 @@ class StrictEnforcementEngine(
     }
 
     /**
-     * Focus Mode management: strictly prohibits editing, disabling, or deleting any active Focus Mode.
+     * Focus Mode management: strictly prohibits editing, disabling, or deleting any Focus Mode
+     * while it is actively running. When inactive, all Focus Modes (including default Night Focus)
+     * are manually editable.
      */
     suspend fun saveFocusMode(mode: FocusModeEntity): PolicyMutationResult {
         val state = ensureStateAndCheckMidnight()
@@ -330,18 +353,19 @@ class StrictEnforcementEngine(
         val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
         if (mode.id != 0L) {
             val existing = focusModeDao.getFocusModeById(mode.id)
-            if (existing != null && isFocusModeActive(existing, trustedNow)) {
+            if (existing != null && isFocusModeActive(existing, trustedNow, state)) {
                 return PolicyMutationResult.Rejected("Active Focus Mode cannot be edited until it ends.")
             }
         }
         if (mode.targetPackageSet().isEmpty()) {
             return PolicyMutationResult.Rejected("Select at least one app to block.")
         }
-        focusModeDao.upsertFocusMode(mode)
-        val activeNow = isFocusModeActive(mode, trustedNow)
+        val sanitized = mode.copy(isDefaultLocked = false)
+        focusModeDao.upsertFocusMode(sanitized)
+        val activeNow = isFocusModeActive(sanitized, trustedNow, state)
         return PolicyMutationResult.AppliedImmediately(
-            if (activeNow) "${mode.name} is now ACTIVE and strictly locked until it ends."
-            else "${mode.name} saved."
+            if (activeNow) "${sanitized.name} is now ACTIVE and strictly locked until it ends."
+            else "${sanitized.name} saved."
         )
     }
 
@@ -353,10 +377,10 @@ class StrictEnforcementEngine(
         val existing = focusModeDao.getFocusModeById(modeId)
             ?: return PolicyMutationResult.Rejected("Focus Mode not found.")
         val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
-        if (isFocusModeActive(existing, trustedNow)) {
+        if (isFocusModeActive(existing, trustedNow, state)) {
             return PolicyMutationResult.Rejected("Cannot disable an active Focus Mode until its schedule ends.")
         }
-        focusModeDao.upsertFocusMode(existing.copy(isEnabled = enabled))
+        focusModeDao.upsertFocusMode(existing.copy(isEnabled = enabled, isDefaultLocked = false))
         return PolicyMutationResult.AppliedImmediately(
             if (enabled) "${existing.name} enabled." else "${existing.name} disabled."
         )
@@ -370,7 +394,7 @@ class StrictEnforcementEngine(
         val existing = focusModeDao.getFocusModeById(modeId)
             ?: return PolicyMutationResult.Rejected("Focus Mode not found.")
         val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
-        if (isFocusModeActive(existing, trustedNow)) {
+        if (isFocusModeActive(existing, trustedNow, state)) {
             return PolicyMutationResult.Rejected("Active Focus Mode cannot be deleted until finished.")
         }
         focusModeDao.deleteFocusMode(modeId)
@@ -380,7 +404,7 @@ class StrictEnforcementEngine(
     suspend fun setSettingsShieldEnabled(enabled: Boolean): PolicyMutationResult {
         val state = ensureStateAndCheckMidnight()
         val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
-        val activeFocus = focusModeDao.getAllFocusModesOnce().any { isFocusModeActive(it, trustedNow) }
+        val activeFocus = focusModeDao.getAllFocusModesOnce().any { isFocusModeActive(it, trustedNow, state) }
         if (!enabled && (isSelfLocked(state) || activeFocus)) {
             return PolicyMutationResult.Rejected(
                 "Anti-Bypass Settings Shield cannot be disabled while a lock or Focus Mode is active."
@@ -390,6 +414,34 @@ class StrictEnforcementEngine(
         return PolicyMutationResult.AppliedImmediately(
             if (enabled) "Settings & Uninstall Shield enabled." else "Settings Shield paused."
         )
+    }
+
+    suspend fun setHolidayUnrestrictedEnabled(enabled: Boolean): PolicyMutationResult {
+        val state = ensureStateAndCheckMidnight()
+        val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
+        val activeFocus = focusModeDao.getAllFocusModesOnce().any { isFocusModeActive(it, trustedNow, state) }
+        if (enabled && (isSelfLocked(state) || activeFocus)) {
+            return PolicyMutationResult.Rejected(
+                "Holiday Unrestricted Mode cannot be enabled while a lock or Focus Mode is actively running."
+            )
+        }
+        holidayProvider.invalidateCache()
+        val updated = state.copy(holidayUnrestrictedEnabled = enabled)
+        enforcementStateDao.upsertState(updated)
+        return if (enabled) {
+            val activeHoliday = getActiveHolidayStatus(updated, trustedNow)
+            if (activeHoliday.isHolidayNow) {
+                PolicyMutationResult.AppliedImmediately(
+                    "Holiday Unrestricted Mode enabled — active now (${activeHoliday.holidayName})."
+                )
+            } else {
+                PolicyMutationResult.AppliedImmediately(
+                    "Holiday Unrestricted Mode armed for Thu 6 PM – Fri 6 PM & Bangladeshi holidays."
+                )
+            }
+        } else {
+            PolicyMutationResult.AppliedImmediately("Holiday Unrestricted Mode disabled. Normal limits active.")
+        }
     }
 
     /**
@@ -414,10 +466,15 @@ class StrictEnforcementEngine(
         val todayKey = state.currentLogicalDayKey
         val label = usageStatsRepository.getAppLabel(packageName)
 
+        // 0. Unrestricted Holiday Mode (Thu 6 PM – Fri 6 PM & Bangladeshi public holidays)
+        if (isHolidayUnrestrictedActive(state, trustedNow)) {
+            return BlockDecision(isBlocked = false)
+        }
+
         // 1. Check active Focus Modes first (blocks app completely; does not need a timer)
         val focusModes = focusModeDao.getAllFocusModesOnce()
         val blockingFocus = focusModes.firstOrNull { mode ->
-            isFocusModeActive(mode, trustedNow) && packageName in mode.targetPackageSet()
+            isFocusModeActive(mode, trustedNow, state) && packageName in mode.targetPackageSet()
         }
         if (blockingFocus != null) {
             val unlockAt = getFocusModeEndEpochMs(blockingFocus, trustedNow)
@@ -526,6 +583,10 @@ class StrictEnforcementEngine(
      * screen time triggers locks promptly even before the next app open.
      */
     suspend fun sweepAllLimitedAppsForBreaches() {
+        val state = ensureStateAndCheckMidnight()
+        val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
+        if (isHolidayUnrestrictedActive(state, trustedNow)) return
+
         val limits = appLimitDao.getAllLimitsOnce()
         for (limit in limits) {
             if (limit.hasActiveLimit) {
@@ -538,7 +599,7 @@ class StrictEnforcementEngine(
         }
     }
 
-    suspend fun shouldShieldSettingsNow(): Pair<Boolean, Long> {
+    suspend fun shouldShieldSettingsNow(isTamperCriticalAction: Boolean = false): Pair<Boolean, Long> {
         val state = ensureStateAndCheckMidnight()
         if (!state.settingsShieldEnabled) return false to 0L
         val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
@@ -547,17 +608,66 @@ class StrictEnforcementEngine(
             return true to state.midnightDeadlineEpochMs
         }
 
-        val activeFocus = focusModeDao.getAllFocusModesOnce()
-            .filter { isFocusModeActive(it, trustedNow) }
+        val focusModes = focusModeDao.getAllFocusModesOnce()
+        val activeFocus = focusModes.filter { isFocusModeActive(it, trustedNow, state) }
         if (activeFocus.isNotEmpty()) {
             val latestEnd = activeFocus.maxOf { getFocusModeEndEpochMs(it, trustedNow) }
             return true to latestEnd
         }
 
-        // Also protect Settings when user has active limits configured so they can't disable
-        // Accessibility or tamper with clock right before hitting a limit!
+        // Critical anti-tamper protection (Device Admin deactivation, Uninstall, Accessibility
+        // disable, Force Stop, Clear Data, permission revocation) stays armed whenever the
+        // Settings & Uninstall Shield toggle is enabled.
+        if (isTamperCriticalAction) {
+            return true to state.midnightDeadlineEpochMs
+        }
+
+        // Also protect Date & Time / general settings whenever any app limit OR enabled Focus Mode exists.
         val hasLimits = appLimitDao.getAllLimitsOnce().any { it.hasActiveLimit }
-        if (hasLimits) {
+        val hasEnabledFocus = focusModes.any { it.isEnabled }
+        if (hasLimits || hasEnabledFocus) {
+            return true to state.midnightDeadlineEpochMs
+        }
+
+        return false to 0L
+    }
+
+    /**
+     * 0ms synchronous fast-path for AccessibilityService Main-thread Settings interception.
+     */
+    fun evaluateSettingsShieldSync(
+        state: EnforcementStateEntity?,
+        limits: Collection<AppLimitEntity>,
+        focusModes: Collection<FocusModeEntity>,
+        isTamperCriticalAction: Boolean
+    ): Pair<Boolean, Long> {
+        // Default fail-closed for critical tamper screens during the brief cold-start DB load.
+        if (state == null) {
+            return if (isTamperCriticalAction) {
+                true to clockTamperGuard.computeNextMidnightMs(System.currentTimeMillis())
+            } else {
+                false to 0L
+            }
+        }
+        if (!state.settingsShieldEnabled) return false to 0L
+
+        val trustedNow = clockTamperGuard.evaluate(state).trustedNowMs
+
+        if (isSelfLocked(state)) {
+            return true to state.midnightDeadlineEpochMs
+        }
+
+        val activeFocus = focusModes.filter { isFocusModeActive(it, trustedNow, state) }
+        if (activeFocus.isNotEmpty()) {
+            val latestEnd = activeFocus.maxOf { getFocusModeEndEpochMs(it, trustedNow) }
+            return true to latestEnd
+        }
+
+        if (isTamperCriticalAction) {
+            return true to state.midnightDeadlineEpochMs
+        }
+
+        if (limits.any { it.hasActiveLimit } || focusModes.any { it.isEnabled }) {
             return true to state.midnightDeadlineEpochMs
         }
 
@@ -602,8 +712,13 @@ class StrictEnforcementEngine(
         }
     }
 
-    fun isFocusModeActive(mode: FocusModeEntity, nowMs: Long): Boolean {
+    fun isFocusModeActive(
+        mode: FocusModeEntity,
+        nowMs: Long,
+        state: EnforcementStateEntity? = null
+    ): Boolean {
         if (!mode.isEnabled) return false
+        if (state != null && isHolidayUnrestrictedActive(state, nowMs)) return false
         return when (mode.scheduleType) {
             FocusModeEntity.TYPE_ONE_TIME -> {
                 nowMs >= mode.oneTimeStartEpochMs && nowMs < mode.oneTimeEndEpochMs

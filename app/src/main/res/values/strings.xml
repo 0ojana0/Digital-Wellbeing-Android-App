@@ -70,4 +70,5 @@
     <string name="guard_notification_channel">Strict Guard Status</string>
     <string name="guard_notification_title">Wellbeing Lock Guard Active</string>
     <string name="guard_notification_body">Monitoring active app timers, launch caps, and Focus schedules.</string>
+    <string name="author_credit">Made by Ahmad Juhaer. Contact: ahmadjuhaer0@gmail.com</string>
 </resources>

@@ -71,6 +71,7 @@ data class FocusModeEntity(
     val oneTimeStartEpochMs: Long = 0L,
     val oneTimeEndEpochMs: Long = 0L,
     val isEnabled: Boolean = true,
+    val isDefaultLocked: Boolean = false,
     val createdAtEpochMs: Long = System.currentTimeMillis()
 ) {
     fun targetPackageSet(): Set<String> =
@@ -100,5 +101,6 @@ data class EnforcementStateEntity(
     val selfLockReasonSummary: String? = null,
     val tamperDetected: Boolean = false,
     val tamperNote: String? = null,
-    val settingsShieldEnabled: Boolean = true
+    val settingsShieldEnabled: Boolean = true,
+    val holidayUnrestrictedEnabled: Boolean = false
 )

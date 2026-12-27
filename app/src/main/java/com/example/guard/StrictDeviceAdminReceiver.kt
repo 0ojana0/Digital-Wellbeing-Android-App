@@ -10,6 +10,14 @@ import android.content.Intent
  */
 class StrictDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "Disabling Wellbeing Lock Uninstall Shield weakens strict limit enforcement."
+        val blocked = StrictGuardAccessibilityService.onDeviceAdminDisableRequested(context)
+        if (blocked) {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            }
+            runCatching { context.startActivity(homeIntent) }
+        }
+        return "Wellbeing Lock Anti-Bypass Shield is active. Pause Settings Shield inside Wellbeing Lock (when no lock or Focus Mode is active) to deactivate."
     }
 }

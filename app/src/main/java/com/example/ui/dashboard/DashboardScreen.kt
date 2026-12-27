@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
@@ -61,6 +62,7 @@ import com.example.data.usage.DailyAppUsage
 import com.example.data.usage.DailyUsageSummary
 import com.example.ui.WellbeingUiState
 import com.example.ui.common.AppIconImage
+import com.example.ui.common.AuthorAttributionFooter
 import com.example.ui.common.StatusPill
 import com.example.ui.common.formatDurationReadable
 import com.example.ui.common.formatMinutesReadable
@@ -102,6 +104,46 @@ fun DashboardScreen(
             } else if (!uiState.permissionsState.accessibilityEnabled) {
                 item(key = "guard_setup_banner") {
                     GuardSetupBanner(onOpenGuardTab = onOpenGuardTab)
+                }
+            }
+
+            if (uiState.activeHolidayStatus.isHolidayNow) {
+                item(key = "holiday_active_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_holiday_active_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EventAvailable,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Holiday Unrestricted Active",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "${uiState.activeHolidayStatus.holidayName ?: "Holiday"} — all limits & Focus Modes paused.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -204,7 +246,9 @@ fun DashboardScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(12.dp)) }
+            item(key = "author_footer") {
+                AuthorAttributionFooter()
+            }
         }
     }
 }
