@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,8 +32,12 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Rename APK
+        run: mv app/build/outputs/apk/debug/*.apk app/build/outputs/apk/debug/Wellbeing-Lock.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          tag_name: v3.0.${{ github.run_number }}
+          name: Release v3.0.${{ github.run_number }}
+          files: app/build/outputs/apk/debug/Wellbeing-Lock.apk
